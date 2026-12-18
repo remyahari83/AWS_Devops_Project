@@ -1,0 +1,104 @@
+---
+- name: Deploy Oracle database automation controller
+  hosts: localhost
+  connection: local
+  become: true
+  gather_facts: false
+
+  vars:
+    source_dir: /var/lib/jenkins/workspace/Oracle-Database-Automation-CI/Oracle-Database-Automation
+    deploy_dir: /opt/database-automation
+
+  tasks:
+    - name: Capture deployment timestamp
+      ansible.builtin.command: date -u +%Y%m%d_%H%M%S
+      register: deployment_timestamp
+      changed_when: false
+
+    - name: Check controller source
+      ansible.builtin.stat:
+        path: "{{ source_dir }}/controller.py"
+      register: controller_source
+
+    - name: Check RMAN playbook source
+      ansible.builtin.stat:
+        path: "{{ source_dir }}/ansible/rman_backup.yml"
+      register: rman_source
+
+    - name: Validate deployment sources
+      ansible.builtin.assert:
+        that:
+          - controller_source.stat.exists
+          - rman_source.stat.exists
+        fail_msg: "Required deployment source files are missing."
+
+    - name: Check existing controller
+      ansible.builtin.stat:
+        path: "{{ deploy_dir }}/controller.py"
+      register: existing_controller
+
+    - name: Check existing RMAN playbook
+      ansible.builtin.stat:
+        path: "{{ deploy_dir }}/ansible/rman_backup.yml"
+      register: existing_rman
+
+    - name: Create timestamped backup directory
+      ansible.builtin.file:
+        path: "{{ deploy_dir }}/deploy-backups/{{ deployment_timestamp.stdout }}"
+        state: directory
+        owner: ubuntu
+        group: ubuntu
+        mode: '0755'
+
+    - name: Back up existing controller
+      ansible.builtin.copy:
+        src: "{{ deploy_dir }}/controller.py"
+        dest: "{{ deploy_dir }}/deploy-backups/{{ deployment_timestamp.stdout }}/controller.py"
+        remote_src: true
+        owner: ubuntu
+        group: ubuntu
+        mode: '0644'
+      when: existing_controller.stat.exists
+
+    - name: Back up existing RMAN playbook
+      ansible.builtin.copy:
+        src: "{{ deploy_dir }}/ansible/rman_backup.yml"
+        dest: "{{ deploy_dir }}/deploy-backups/{{ deployment_timestamp.stdout }}/rman_backup.yml"
+        remote_src: true
+        owner: ubuntu
+        group: ubuntu
+        mode: '0644'
+      when: existing_rman.stat.exists
+
+    - name: Deploy controller
+      ansible.builtin.copy:
+        src: "{{ source_dir }}/controller.py"
+        dest: "{{ deploy_dir }}/controller.py"
+        remote_src: true
+        owner: ubuntu
+        group: ubuntu
+        mode: '0644'
+
+    - name: Deploy RMAN playbook
+      ansible.builtin.copy:
+        src: "{{ source_dir }}/ansible/rman_backup.yml"
+        dest: "{{ deploy_dir }}/ansible/rman_backup.yml"
+        remote_src: true
+        owner: ubuntu
+        group: ubuntu
+        mode: '0644'
+
+    - name: Validate deployed Python syntax
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - "import ast; ast.parse(open('{{ deploy_dir }}/controller.py').read())"
+      changed_when: false
+
+    - name: Display deployment result
+      ansible.builtin.debug:
+        msg: >-
+          Deployment completed. Controller and RMAN playbook updated.
+          Previous files backed up under
+          {{ deploy_dir }}/deploy-backups/{{ deployment_timestamp.stdout }}
