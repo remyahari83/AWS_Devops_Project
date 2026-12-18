@@ -2,7 +2,6 @@
 - name: Deploy Oracle database automation controller
   hosts: localhost
   connection: local
-  become: true
   gather_facts: false
 
   vars:
@@ -46,8 +45,6 @@
       ansible.builtin.file:
         path: "{{ deploy_dir }}/deploy-backups/{{ deployment_timestamp.stdout }}"
         state: directory
-        owner: ubuntu
-        group: ubuntu
         mode: '0755'
 
     - name: Back up existing controller
@@ -55,8 +52,6 @@
         src: "{{ deploy_dir }}/controller.py"
         dest: "{{ deploy_dir }}/deploy-backups/{{ deployment_timestamp.stdout }}/controller.py"
         remote_src: true
-        owner: ubuntu
-        group: ubuntu
         mode: '0644'
       when: existing_controller.stat.exists
 
@@ -65,8 +60,6 @@
         src: "{{ deploy_dir }}/ansible/rman_backup.yml"
         dest: "{{ deploy_dir }}/deploy-backups/{{ deployment_timestamp.stdout }}/rman_backup.yml"
         remote_src: true
-        owner: ubuntu
-        group: ubuntu
         mode: '0644'
       when: existing_rman.stat.exists
 
@@ -75,8 +68,6 @@
         src: "{{ source_dir }}/controller.py"
         dest: "{{ deploy_dir }}/controller.py"
         remote_src: true
-        owner: ubuntu
-        group: ubuntu
         mode: '0644'
 
     - name: Deploy RMAN playbook
@@ -84,8 +75,6 @@
         src: "{{ source_dir }}/ansible/rman_backup.yml"
         dest: "{{ deploy_dir }}/ansible/rman_backup.yml"
         remote_src: true
-        owner: ubuntu
-        group: ubuntu
         mode: '0644'
 
     - name: Validate deployed Python syntax
