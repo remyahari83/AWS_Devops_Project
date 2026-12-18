@@ -75,8 +75,10 @@ try:
         backup_type = request_data.get("backup_type")
         destination = request_data.get("destination")
 
-        if backup_type != "full":
-            raise ValueError("Only full backup is supported")
+        if backup_type not in ("full", "archive_only"):
+            raise ValueError(
+                "Unsupported backup type. Use full or archive_only."
+            )
 
         if destination != "s3":
             raise ValueError("Only S3 destination is supported")
@@ -112,7 +114,13 @@ try:
         print("\nStarting Ansible RMAN backup playbook...")
 
         result = subprocess.run(
-            [ansible, "-i", INVENTORY, PLAYBOOK],
+            [
+                ansible,
+                "-i", INVENTORY,
+                PLAYBOOK,
+                "--extra-vars",
+                f"requested_backup_type={backup_type}"
+            ],
             cwd=str(ANSIBLE_DIR),
             check=False
         )
@@ -124,6 +132,7 @@ try:
             )
 
         print("\nRMAN backup automation: SUCCESS")
+        print(f"Backup type: {backup_type}")
         print("Backup playbook completed successfully.")
 
     else:

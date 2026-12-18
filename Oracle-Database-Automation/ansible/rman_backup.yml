@@ -9,15 +9,25 @@
     staging_dir: /opt/database-automation/staging
     s3_bucket: db-automation-backups-c6067c15
     s3_prefix: backups
+    backup_type: "{{ requested_backup_type | default('full') }}"
 
   tasks:
+    - name: Validate requested backup type
+      ansible.builtin.assert:
+        that:
+          - backup_type in ['full', 'archive_only']
+        fail_msg: "Unsupported backup type. Use full or archive_only."
+
     - name: Capture backup start timestamp
       ansible.builtin.command: date +%s.%N
       register: backup_start
       changed_when: false
 
     - name: Execute RMAN backup script
-      ansible.builtin.command: /opt/oracle/rman_backup.sh
+      ansible.builtin.command:
+        argv:
+          - /opt/oracle/rman_backup.sh
+          - "{{ backup_type }}"
       register: rman_result
       changed_when: rman_result.rc == 0
 
@@ -61,7 +71,7 @@
           - -av
           - --rsync-path=sudo rsync
           - -e
-          - ssh -i {{ hostvars[inventory_hostname].ansible_ssh_private_key_file }}
+          - "ssh -i {{ hostvars[inventory_hostname].ansible_ssh_private_key_file }}"
           - "ubuntu@{{ hostvars[inventory_hostname].ansible_host }}:{{ item }}"
           - "{{ staging_dir }}/"
       delegate_to: localhost
@@ -88,7 +98,7 @@
     - name: Display backup completion
       ansible.builtin.debug:
         msg: >-
-          RMAN backup completed and
+          RMAN {{ backup_type }} backup completed and
           {{ backup_files.stdout_lines | length }}
           backup files uploaded to
           s3://{{ s3_bucket }}/{{ s3_prefix }}/
