@@ -1,0 +1,17 @@
+# Secrets and SSH keys
+*.pem
+*.key
+.env
+.env.*
+
+# Runtime and generated files
+inventory.ini
+staging/
+__pycache__/
+*.pyc
+*.log
+*.bak
+
+# Python environments
+venv/
+.venv/
