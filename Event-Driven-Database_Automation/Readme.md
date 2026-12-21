@@ -1,6 +1,6 @@
 ## EVENT DRIVEN DATABASE AUTOMATION
 
-This Project is to implement Evendriven Database Automation in AWS cloud. Through bastion host the user uploads their requirement/specification to configure database/Take backups/perform migration/switchover/patching etc. 
+This Project is to implement Eventdriven Database Automation in AWS cloud. Through bastion host the user uploads their requirement/specification to configure database/Take backups/perform migration/switchover/patching etc. 
 The Event bridge detects the object and AWS lambda recieves and extracts the requirement which will be sent to Automation runner host which will invoke the ansible playbooks and process the request. 
 
 The second part of the project is to configure a CICD pipeline to update the automation scripts suppose modifiction is required to them. 
