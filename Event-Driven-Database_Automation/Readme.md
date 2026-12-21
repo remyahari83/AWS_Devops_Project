@@ -7,7 +7,7 @@ The second part of the project is to configure a CICD pipeline to update the aut
 
 Event-driven Oracle Database Automation architecture:
 
-![Archive Backup in S3](screenshot/Architecture.png)
+![Archive Backup in S3](Screenshot/Architecture.png)
 
 1. Request submission
 
@@ -56,23 +56,23 @@ Backup files are transferred to the Automation EC2 instance and uploaded to the 
 
    ## Jenkins CI/CD Pipeline
 
-![Jenkins Pipeline](screenshot/Build_Jenkins.png)
+![Jenkins Pipeline](Screenshot/Build_Jenkins.png)
 
 ## Full Rman Backup in S3
 
-![Full Backup in S3](screenshot/Full_Rman_backup.png)
+![Full Backup in S3](Screenshot/Full_Rman_backup.png)
 
 ## SSM Success for Archive backup
 
-![SSM Success Status](screenshot/SSM_Success_Arch.png)
+![SSM Success Status](Screenshot/SSM_Success_Arch.png)
 
 ## Archive Backup Status in rman
 
-![Rman Archive Backup](screenshot/Archive_backup.png)
+![Rman Archive Backup](Screenshot/Archive_backup.png)
 
 ## Archive backup in S3
 
-![Archive Backup in S3](screenshot/S3_archive_bkp.png)
+![Archive Backup in S3](Screenshot/S3_archive_bkp.png)
 
 
 ## Technology stack:
