@@ -1,0 +1,798 @@
+Oracle Database Automation – CI/CD Implementation Steps
+The implementation steps are organised below in chronological order, with consistent numbering and separate phases for repository setup, Jenkins CI, security scanning, deployment and database automation.
+Phase 1 – GitHub repository setup
+1. Configure the GitHub repository
+- Create/configure the GitHub repository.
+- Configure Git.
+- Organise the Oracle-Database-Automation source code.
+2. Initialise the local Git repository
+cd /home/ubuntu/database-automation-repo
+git init
+git branch -M main
+git status --short
+
+
+3. Stage and validate source files
+git add .gitignore controller.py ansible/
+git status
+git diff --cached --stat
+git diff --cached --check
+git ls-files
+
+
+4. Commit the initial source code
+git commit -m "Initial commit: Oracle database automation"
+git log -1 --oneline
+git status
+
+
+5. Integrate the Oracle automation project into the main repository
+cd /home/ubuntu
+git clone https://github.com/remyahari83/AWS_Devops_Project.git
+cd AWS_Devops_Project
+git branch
+
+
+Create the project directories and copy the source files.
+mkdir -p Oracle-Database-Automation/ansible
+
+
+Copy the controller, Ansible playbooks and inventory template into the repository.
+
+6. Review source files and remove sensitive information
+- Check for AWS credentials, passwords, tokens and private keys.
+- Remove hardcoded SSH private-key paths.
+- Use inventory variables for SSH configuration.
+- Ensure runtime files and private keys are excluded from Git.
+7. Perform code validation
+ansible-playbook -i inventory.example.ini rman_backup.yml --syntax-check
+ansible-lint rman_backup.yml install-docker.yml
+
+
+8. Commit the Oracle automation project
+git add Oracle-Database-Automation/
+git diff --cached --check
+git commit -m "Add Oracle database automation project"
+git status
+
+
+Phase 2 – Jenkins CI setup
+9. Install Java 21
+sudo apt update
+sudo apt install -y fontconfig openjdk-21-jre
+java -version
+
+
+10. Configure the Jenkins LTS repository
+- Create the APT keyring directory.
+- Download the Jenkins repository signing key.
+- Configure the Jenkins LTS repository.
+- Update APT package information.
+11. Install and start Jenkins
+sudo apt update
+sudo apt install -y jenkins
+
+sudo systemctl enable jenkins
+sudo systemctl start jenkins
+
+
+Verify Jenkins:
+sudo ss -lntp | grep 8080
+sudo cat /var/lib/jenkins/secrets/initialAdminPassword
+
+
+12. Establish Jenkins access through the bastion host
+
+Create an SSH tunnel from the local system through the bastion to Automation EC2.
+ssh -i "rg.pem" -L 8080:172.21.4.20:8080 ubuntu@32.197.193.91
+
+
+Access Jenkins:
+http://localhost:8080
+
+
+Install the required Pipeline and Git plugins.
+
+13. Verify Jenkins execution environment
+- Verify Ansible Lint availability.
+- Verify Jenkins workspace permissions.
+- Verify executable paths and permissions.
+Example:
+sudo -u jenkins ansible-lint --version
+sudo -u jenkins which ansible-lint
+
+
+14. Create the Jenkins CI pipeline
+
+Configure the Oracle-Database-Automation-CI pipeline with the following stages:
+1. Checkout – Pull source code from GitHub.
+2. Ansible Syntax Check – Validate Ansible playbook syntax.
+3. Ansible Lint – Check playbook quality and best practices.
+15. Execute the initial Jenkins build
+- Save the pipeline configuration.
+- Trigger Build Now.
+- Review the build number.
+- Verify the execution through Console Output.
+At this stage, Jenkins performs CI validation only. It does not execute database operations.
+Phase 3 – Security scanning
+16. Install Gitleaks
+
+Install Gitleaks on Automation EC2 and verify its availability.
+sudo apt update
+sudo apt install -y gitleaks
+gitleaks version
+sudo -u jenkins gitleaks version
+
+
+17. Integrate Gitleaks into Jenkins
+
+Add a Secret Scan stage to the pipeline.
+
+The stage checks for:
+- AWS access keys.
+- Passwords and tokens.
+- Private keys.
+- Other accidentally committed secrets.
+18. Install Checkov
+
+Create a dedicated Python virtual environment.
+sudo apt update
+sudo apt install -y python3-pip python3-venv
+
+sudo python3 -m venv /opt/checkov-venv
+sudo /opt/checkov-venv/bin/pip install --upgrade pip
+sudo /opt/checkov-venv/bin/pip install checkov
+
+
+Verify:
+/opt/checkov-venv/bin/checkov --version
+
+
+Checkov is used for infrastructure-as-code security scanning, particularly Terraform.
+Phase 4 – Jenkins-to-Oracle database connectivity
+19. Configure SSH access for Jenkins
+
+Create a dedicated SSH directory for Jenkins.
+sudo mkdir -p /var/lib/jenkins/.ssh
+sudo chmod 700 /var/lib/jenkins/.ssh
+
+
+Copy the SSH key and configure permissions.
+sudo cp /home/ubuntu/.ssh/rg.pem /var/lib/jenkins/.ssh/rg.pem
+
+sudo chown -R jenkins:jenkins /var/lib/jenkins/.ssh
+sudo chmod 600 /var/lib/jenkins/.ssh/rg.pem
+
+
+20. Configure a private Ansible inventory
+
+Create the inventory file at:
+/var/lib/jenkins/ansible-inventory.ini
+
+
+Configure the Oracle database EC2 private IP, SSH user and private-key location.
+
+Set appropriate ownership and permissions.
+
+21. Test Jenkins-to-Oracle connectivity
+sudo -u jenkins ansible \
+  -i /var/lib/jenkins/ansible-inventory.ini \
+  oracle_db -m ansible.builtin.ping
+
+
+Verify successful connectivity using the Ansible ping response.
+Phase 5 – AWS S3 permissions and RMAN backup enhancement
+22. Configure EC2 IAM permissions for S3
+
+Update the EC2 IAM policy to provide the required permissions for:
+- Listing backup bucket contents.
+- Retrieving bucket location.
+- Uploading RMAN backup files.
+- Uploading automation requests.
+- Listing automation request bucket contents.
+
+
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ListBackupPrefix",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::db-automation-backups-c6067c15"
+    },
+    {
+      "Sid": "GetBucketLocation",
+      "Effect": "Allow",
+      "Action": "s3:GetBucketLocation",
+      "Resource": "arn:aws:s3:::db-automation-backups-c6067c15"
+    },
+    {
+      "Sid": "UploadRMANBackups",
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:AbortMultipartUpload",
+        "s3:ListMultipartUploadParts"
+      ],
+      "Resource": "arn:aws:s3:::db-automation-backups-c6067c15/backups/*"
+    },
+    {
+      "Sid": "UploadAutomationRequests",
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:AbortMultipartUpload"
+      ],
+      "Resource": "arn:aws:s3:::db-automation-requests-c6067c15/*"
+    },
+    {
+      "Sid": "ListAutomationRequests",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::db-automation-requests-c6067c15"
+    },
+    {
+      "Sid": "GetRequestBucketLocation",
+      "Effect": "Allow",
+      "Action": "s3:GetBucketLocation",
+      "Resource": "arn:aws:s3:::db-automation-requests-c6067c15"
+    }
+  ]
+}
+
+23. Enhance the RMAN Ansible playbook
+
+Update rman_backup.yml to support two backup operations:
+- Full RMAN backup.
+- Archive-only RMAN backup.
+The playbook:
+- Accepts the requested backup type.
+- Defaults to full backup if no type is supplied.
+- Validates the requested backup type.
+- Executes the RMAN backup script.
+- Identifies newly generated backup files.
+- Transfers backup files to Automation EC2.
+- Uploads backup files to S3.
+- Displays backup execution results.
+
+
+cat > rman_backup.yml <<'EOF'
+---
+- name: Oracle RMAN backup and S3 upload
+  hosts: oracle_db
+  become: true
+  gather_facts: false
+
+  vars:
+    backup_dir: /opt/oracle/oradata/backups
+    staging_dir: /opt/database-automation/staging
+    s3_bucket: db-automation-backups-c6067c15
+    s3_prefix: backups
+    backup_type: "{{ requested_backup_type | default('full') }}"
+
+  tasks:
+    - name: Validate requested backup type
+      ansible.builtin.assert:
+        that:
+          - backup_type in ['full', 'archive_only']
+        fail_msg: "Unsupported backup type. Use full or archive_only."
+
+    - name: Capture backup start timestamp
+      ansible.builtin.command: date +%s.%N
+      register: backup_start
+      changed_when: false
+
+    - name: Execute RMAN backup script
+      ansible.builtin.command:
+        argv:
+          - /opt/oracle/rman_backup.sh
+          - "{{ backup_type }}"
+      register: rman_result
+      changed_when: rman_result.rc == 0
+
+    - name: Display RMAN execution result
+      ansible.builtin.debug:
+        var: rman_result.stdout_lines
+
+    - name: Find backup files generated during this run
+      ansible.builtin.shell: |
+        find "{{ backup_dir }}" -maxdepth 1 -type f \
+          \( -name '*.bkp' -o -name 'c-*' \) \
+          -newermt '@{{ backup_start.stdout }}' \
+          -printf '%p\n'
+      register: backup_files
+      changed_when: false
+
+    - name: Verify new backup files exist
+      ansible.builtin.assert:
+        that:
+          - backup_files.stdout_lines | length > 0
+        fail_msg: "No new RMAN backup files were generated."
+
+    - name: Display backup files found
+      ansible.builtin.debug:
+        var: backup_files.stdout_lines
+
+    - name: Create staging directory on Automation EC2
+      ansible.builtin.file:
+        path: "{{ staging_dir }}"
+        state: directory
+        owner: ubuntu
+        group: ubuntu
+        mode: '0755'
+      delegate_to: localhost
+      become: false
+
+    - name: Transfer backup files using rsync
+      ansible.builtin.command:
+        argv:
+          - rsync
+          - -av
+          - --rsync-path=sudo rsync
+          - -e
+          - "ssh -i {{ hostvars[inventory_hostname].ansible_ssh_private_key_file }}"
+          - "ubuntu@{{ hostvars[inventory_hostname].ansible_host }}:{{ item }}"
+          - "{{ staging_dir }}/"
+      delegate_to: localhost
+      become: false
+      loop: "{{ backup_files.stdout_lines }}"
+      register: rsync_result
+      changed_when: rsync_result.rc == 0
+
+    - name: Upload backup files to S3 using AWS CLI
+      ansible.builtin.command:
+        argv:
+          - aws
+          - s3
+          - cp
+          - "{{ staging_dir }}/{{ item | basename }}"
+          - "s3://{{ s3_bucket }}/{{ s3_prefix }}/{{ item | basename }}"
+          - --only-show-errors
+      delegate_to: localhost
+      become: false
+      loop: "{{ backup_files.stdout_lines }}"
+      register: s3_upload_result
+      changed_when: s3_upload_result.rc == 0
+
+    - name: Display backup completion
+      ansible.builtin.debug:
+        msg: >-
+          RMAN {{ backup_type }} backup completed and
+          {{ backup_files.stdout_lines | length }}
+          backup files uploaded to
+          s3://{{ s3_bucket }}/{{ s3_prefix }}/
+EOF
+
+
+
+24. Validate the updated Ansible playbook
+ansible-playbook -i inventory.example.ini rman_backup.yml --syntax-check
+ansible-lint rman_backup.yml
+
+
+25. Enhance the Python controller script
+
+cat > controller.py <<'EOF'
+import argparse
+import json
+import boto3
+import sys
+import subprocess
+import shutil
+from pathlib import Path
+from datetime import datetime, timezone
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--bucket", required=True)
+parser.add_argument("--key", required=True)
+args = parser.parse_args()
+
+ANSIBLE_DIR = Path("/opt/database-automation/ansible")
+PLAYBOOK = "rman_backup.yml"
+INVENTORY = "inventory.ini"
+
+print("===================================")
+print("Database Automation Controller")
+print("===================================")
+
+print(f"Execution time: {datetime.now(timezone.utc).isoformat()}")
+print(f"S3 bucket: {args.bucket}")
+print(f"S3 object key: {args.key}")
+
+try:
+    s3 = boto3.client("s3")
+
+    response = s3.get_object(
+        Bucket=args.bucket,
+        Key=args.key
+    )
+
+    request_data = json.loads(
+        response["Body"].read().decode("utf-8")
+    )
+
+    print("\nReceived automation request:")
+    print(json.dumps(request_data, indent=4))
+
+    if not isinstance(request_data, dict):
+        raise ValueError("Request must be a JSON object")
+
+    operation = request_data.get("operation")
+    database = request_data.get("database")
+
+    if database != "oracle_free":
+        raise ValueError("Unsupported database")
+
+    # Test-only operation: no Ansible or database execution
+    if operation == "validate_only":
+
+        print("\nRequest validation: SUCCESS")
+        print("Operation: validate_only")
+        print("Database: oracle_free")
+        print("Controller test completed.")
+        print("No Ansible or RMAN execution performed.")
+
+    elif operation == "configure_database":
+
+        backup = request_data.get("backup")
+
+        if not isinstance(backup, bool):
+            raise ValueError("backup must be true or false")
+
+        print("\nRequest validation: SUCCESS")
+        print("Operation: configure_database")
+        print("Database: oracle_free")
+        print(f"Backup enabled: {backup}")
+        print("Configuration operation is validated.")
+
+    elif operation == "rman_backup":
+
+        backup_type = request_data.get("backup_type")
+        destination = request_data.get("destination")
+
+        if backup_type not in ("full", "archive_only"):
+            raise ValueError(
+                "Unsupported backup type. Use full or archive_only."
+            )
+
+        if destination != "s3":
+            raise ValueError("Only S3 destination is supported")
+
+        if not ANSIBLE_DIR.is_dir():
+            raise FileNotFoundError(
+                f"Ansible directory not found: {ANSIBLE_DIR}"
+            )
+
+        if not (ANSIBLE_DIR / PLAYBOOK).is_file():
+            raise FileNotFoundError(
+                f"Playbook not found: {ANSIBLE_DIR / PLAYBOOK}"
+            )
+
+        if not (ANSIBLE_DIR / INVENTORY).is_file():
+            raise FileNotFoundError(
+                f"Inventory not found: {ANSIBLE_DIR / INVENTORY}"
+            )
+
+        ansible = shutil.which("ansible-playbook")
+
+        if not ansible:
+            raise FileNotFoundError(
+                "ansible-playbook command not found in PATH"
+            )
+
+        print("\nRequest validation: SUCCESS")
+        print("Operation: rman_backup")
+        print("Database: oracle_free")
+        print(f"Backup type: {backup_type}")
+        print(f"Destination: {destination}")
+
+        print("\nStarting Ansible RMAN backup playbook...")
+
+        result = subprocess.run(
+            [
+                ansible,
+                "-i", INVENTORY,
+                PLAYBOOK,
+                "--extra-vars",
+                f"requested_backup_type={backup_type}"
+            ],
+            cwd=str(ANSIBLE_DIR),
+            check=False
+        )
+
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"Ansible playbook failed with exit code "
+                f"{result.returncode}"
+            )
+
+        print("\nRMAN backup automation: SUCCESS")
+        print(f"Backup type: {backup_type}")
+        print("Backup playbook completed successfully.")
+
+    else:
+        raise ValueError(f"Unsupported operation: {operation}")
+
+except Exception as error:
+    print("\nAutomation execution: FAILED")
+    print(f"Error: {error}")
+    sys.exit(1)
+EOF
+
+------------------------------------------------------------
+python3 -m py_compile controller.py
+cd ansible
+
+The Python controller script acts as the orchestration layer, receiving S3 event details and processing the requested database automation operation.
+
+It validates the request and invokes the appropriate Ansible playbook to execute Oracle database tasks such as RMAN backups, configuration and maintenance.
+
+Supported request operations include:
+- validate_only
+- configure_database
+- rman_backup
+The controller validates the database, backup type and S3 destination before invoking Ansible.
+
+26. Validate and commit the updated source code
+python3 -m py_compile controller.py
+
+ansible-playbook -i inventory.example.ini rman_backup.yml --syntax-check
+
+ansible-lint rman_backup.yml
+
+
+Commit the changes:
+git add Oracle-Database-Automation/controller.py \
+        Oracle-Database-Automation/ansible/rman_backup.yml
+
+git commit -m "Add archive-only RMAN backup support"
+
+
+27. Update the Jenkins pipeline
+
+pipeline {
+    agent any
+
+    options {
+        timestamps()
+    }
+
+    environment {
+        PROJECT_DIR = 'Oracle-Database-Automation'
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                git branch: 'main',
+                    url: 'https://github.com/remyahari83/AWS_Devops_Project.git'
+            }
+        }
+
+        stage('Ansible Syntax Check') {
+            steps {
+                dir("${PROJECT_DIR}/ansible") {
+                    sh '''
+                        ansible-playbook \
+                          -i inventory.example.ini \
+                          rman_backup.yml \
+                          --syntax-check
+
+                        ansible-playbook \
+                          -i inventory.example.ini \
+                          install-docker.yml \
+                          --syntax-check
+                    '''
+                }
+            }
+        }
+
+        stage('Ansible Lint') {
+            steps {
+                dir("${PROJECT_DIR}/ansible") {
+                    sh 'ansible-lint rman_backup.yml install-docker.yml'
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            echo 'CI validation completed successfully!'
+        }
+        failure {
+            echo 'CI validation failed. Check the console output.'
+        }
+    }
+}
+
+
+Configure the pipeline to check out the feature/rman-archive-backup branch.
+Phase 6 – Automated deployment
+28. Create the deployment script
+
+Create deploy-oracle-automation to:
+- Validate deployment source files.
+- Create timestamped backup directories.
+- Back up existing controller and RMAN playbook files.
+- Copy approved source files into /opt/database-automation.
+- Set appropriate ownership and permissions.
+29. Create the Ansible deployment playbook
+
+Create deploy_controller.yml.
+
+cat > deploy_controller.yml <<'EOF'
+---
+- name: Deploy Oracle database automation controller
+  hosts: localhost
+  connection: local
+  become: true
+  gather_facts: false
+
+  vars:
+    source_dir: /var/lib/jenkins/workspace/Oracle-Database-Automation-CI/Oracle-Database-Automation
+    deploy_dir: /opt/database-automation
+
+  tasks:
+    - name: Capture deployment timestamp
+      ansible.builtin.command: date -u +%Y%m%d_%H%M%S
+      register: deployment_timestamp
+      changed_when: false
+
+    - name: Check controller source
+      ansible.builtin.stat:
+        path: "{{ source_dir }}/controller.py"
+      register: controller_source
+
+    - name: Check RMAN playbook source
+      ansible.builtin.stat:
+        path: "{{ source_dir }}/ansible/rman_backup.yml"
+      register: rman_source
+
+    - name: Validate deployment sources
+      ansible.builtin.assert:
+        that:
+          - controller_source.stat.exists
+          - rman_source.stat.exists
+        fail_msg: "Required deployment source files are missing."
+
+    - name: Check existing controller
+      ansible.builtin.stat:
+        path: "{{ deploy_dir }}/controller.py"
+      register: existing_controller
+
+    - name: Check existing RMAN playbook
+      ansible.builtin.stat:
+        path: "{{ deploy_dir }}/ansible/rman_backup.yml"
+      register: existing_rman
+
+    - name: Create timestamped backup directory
+      ansible.builtin.file:
+        path: "{{ deploy_dir }}/deploy-backups/{{ deployment_timestamp.stdout }}"
+        state: directory
+        owner: ubuntu
+        group: ubuntu
+        mode: '0755'
+
+    - name: Back up existing controller
+      ansible.builtin.copy:
+        src: "{{ deploy_dir }}/controller.py"
+        dest: "{{ deploy_dir }}/deploy-backups/{{ deployment_timestamp.stdout }}/controller.py"
+        remote_src: true
+        owner: ubuntu
+        group: ubuntu
+        mode: '0644'
+      when: existing_controller.stat.exists
+
+    - name: Back up existing RMAN playbook
+      ansible.builtin.copy:
+        src: "{{ deploy_dir }}/ansible/rman_backup.yml"
+        dest: "{{ deploy_dir }}/deploy-backups/{{ deployment_timestamp.stdout }}/rman_backup.yml"
+        remote_src: true
+        owner: ubuntu
+        group: ubuntu
+        mode: '0644'
+      when: existing_rman.stat.exists
+
+    - name: Deploy controller
+      ansible.builtin.copy:
+        src: "{{ source_dir }}/controller.py"
+        dest: "{{ deploy_dir }}/controller.py"
+        remote_src: true
+        owner: ubuntu
+        group: ubuntu
+        mode: '0644'
+
+    - name: Deploy RMAN playbook
+      ansible.builtin.copy:
+        src: "{{ source_dir }}/ansible/rman_backup.yml"
+        dest: "{{ deploy_dir }}/ansible/rman_backup.yml"
+        remote_src: true
+        owner: ubuntu
+        group: ubuntu
+        mode: '0644'
+
+    - name: Validate deployed Python syntax
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - "import ast; ast.parse(open('{{ deploy_dir }}/controller.py').read())"
+      changed_when: false
+
+    - name: Display deployment result
+      ansible.builtin.debug:
+        msg: >-
+          Deployment completed. Controller and RMAN playbook updated.
+          Previous files backed up under
+          {{ deploy_dir }}/deploy-backups/{{ deployment_timestamp.stdout }}
+EOF
+
+
+
+The playbook:
+- Validates deployment source files.
+- Checks existing controller and RMAN playbook files.
+- Creates timestamped backup directories.
+- Backs up existing versions.
+- Deploys the updated Python controller.
+- Deploys the updated RMAN playbook.
+- Validates deployed Python syntax.
+- Displays deployment status.
+30. Validate and commit the deployment playbook
+git add Oracle-Database-Automation/ansible/deploy_controller.yml
+
+git diff --cached --check
+
+git commit -m "Add Ansible deployment playbook for automation controller"
+
+
+31. Verify Git changes and push the feature branch
+git status
+git diff --cached --check
+git diff --cached --stat
+
+git push -u origin feature/rman-archive-backup
+
+32. Make final changes to Jenkins pipeline. 
+
+check the code in Automation scripts directory. 
+
+33. Put the json file in s3 bucket and test if backup is getting taking to backup s3. 
+
+
+
+Phase 7 – Final CI/CD workflow
+32. Execute the complete CI/CD workflow
+1. GitHub
+   
+   Source code repository and version control.
+2. Jenkins Checkout
+   
+   Retrieve approved source code from GitHub.
+3. Security Scanning
+   
+   Gitleaks secret scanning and Checkov infrastructure scanning.
+4. Code Validation
+   
+   Ansible syntax check and Ansible Lint.
+5. Deployment
+   
+   Deploy approved changes to Automation EC2.
+6. Python Controller
+   
+   Validate and process explicit database automation requests.
+7. Ansible
+   
+   Connect to Oracle Database EC2 and execute the requested playbook.
+8. Oracle Database
+   
+   Execute the requested database operation, such as RMAN full or archive-only backup.
+9. Amazon S3
+   
+   Store the generated RMAN backup files.
+
+33. Database operation execution control
+
+Database operations are executed only when explicitly requested through an automation request. CI validation and deployment do not independently trigger RMAN backups or other database operations

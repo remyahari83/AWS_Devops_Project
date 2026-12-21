@@ -1,0 +1,1 @@
+These steps are to configure the infrastructure including vpn,subnets,nat, igw, instances for bastion host, Database host, Automation runner. Technology stack used is Terraform. 

@@ -1,0 +1,91 @@
+
+pipeline {
+    agent any
+
+    options {
+        timestamps()
+    }
+
+    environment {
+        PROJECT_DIR = 'Oracle-Database-Automation'
+    }
+
+    stages {
+
+        stage('Checkout') {
+            steps {
+                git branch: 'feature/rman-archive-backup',
+                    url: 'https://github.com/remyahari83/AWS_Devops_Project.git'
+            }
+        }
+
+        stage('Secret Scan') {
+            steps {
+                sh '''
+                    gitleaks detect \
+                      --source . \
+                      --redact \
+                      --exit-code 1
+                '''
+            }
+        }
+
+        stage('Ansible Syntax Check') {
+            steps {
+                dir("${PROJECT_DIR}/ansible") {
+                    sh '''
+                        ansible-playbook \
+                          -i inventory.example.ini \
+                          rman_backup.yml \
+                          --syntax-check
+
+                        ansible-playbook \
+                          -i inventory.example.ini \
+                          install-docker.yml \
+                          --syntax-check
+
+                        ansible-playbook \
+                          -i localhost, \
+                          deploy_controller.yml \
+                          --syntax-check
+                    '''
+                }
+            }
+        }
+
+        stage('Ansible Lint') {
+            steps {
+                dir("${PROJECT_DIR}/ansible") {
+                    sh '''
+                        ansible-lint \
+                          rman_backup.yml \
+                          install-docker.yml \
+                          deploy_controller.yml
+                    '''
+                }
+            }
+        }
+
+        stage('Deployment') {
+            steps {
+                dir("${PROJECT_DIR}/ansible") {
+                    sh '''
+                        ansible-playbook \
+                          -i localhost, \
+                          deploy_controller.yml
+                    '''
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            echo 'CI validation and deployment completed successfully!'
+        }
+
+        failure {
+            echo 'Pipeline failed. Check the console output.'
+        }
+    }
+}

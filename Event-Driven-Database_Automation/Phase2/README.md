@@ -1,0 +1,1 @@
+These steps are to configure Event bdrige and lamda function along with iam roles. Terraform is used to create all the resources. 

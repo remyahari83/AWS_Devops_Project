@@ -1,0 +1,476 @@
+The below mentioned document explains steps to place the orchestration layer python controller, Database os prerequisites steps, install docker on DB Ec2 and configure Oracle database free 26Ai in the Database EC2 docker container. 
+
+Put the below mentioned script in ec2 automation server. The controller script acts as an orchestration layer, receiving s3 event details and processing the requested database automation operation. It validates the request and  invokes appropriate ansible playbook to execute oracle database tasks such as RMAN backups, configuration, maintenance, patching, pdb migration. 
+
+sudo tee /opt/database-automation/controller.py > /dev/null <<'PY'
+import argparse
+import json
+import boto3
+from datetime import datetime, timezone
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--bucket", required=True)
+parser.add_argument("--key", required=True)
+args = parser.parse_args()
+
+print("===================================")
+print("Database Automation Controller")
+print("===================================")
+
+print(f"Execution time: {datetime.now(timezone.utc).isoformat()}")
+print(f"S3 bucket: {args.bucket}")
+print(f"S3 object key: {args.key}")
+
+# Download JSON request from S3
+s3 = boto3.client("s3")
+
+response = s3.get_object(
+    Bucket=args.bucket,
+    Key=args.key
+)
+
+request_data = json.loads(response["Body"].read().decode("utf-8"))
+
+print("\nReceived automation request:")
+print(json.dumps(request_data, indent=4))
+
+print("\nRequest downloaded and parsed successfully.")
+
+
+2. Put this script in s3.
+
+{
+  "operation": "configure_database",
+  "database": "oracle_free",
+  "backup": true
+}
+
+3. verify:
+
+Check Systems Manager → Run Command → Command history.
+
+The output should show the JSON request printed by Python.
+
+1. S3 receives the request.
+2. EventBridge triggers Lambda.
+3. Lambda invokes SSM.
+4. Python downloads and validates JSON.
+5. Python invokes Ansible.
+6. Ansible configures Oracle Database Free.
+7. Python records execution status.
+
+---------------------------------------------------------
+JSON request validation. 
+
+replace controller.py
+
+sudo tee /opt/database-automation/controller.py > /dev/null <<'PY'
+import argparse
+import json
+import boto3
+import sys
+from datetime import datetime, timezone
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--bucket", required=True)
+parser.add_argument("--key", required=True)
+args = parser.parse_args()
+
+print("===================================")
+print("Database Automation Controller")
+print("===================================")
+
+print(f"Execution time: {datetime.now(timezone.utc).isoformat()}")
+print(f"S3 bucket: {args.bucket}")
+print(f"S3 object key: {args.key}")
+
+try:
+    # Download JSON request from S3
+    s3 = boto3.client("s3")
+
+    response = s3.get_object(
+        Bucket=args.bucket,
+        Key=args.key
+    )
+
+    request_data = json.loads(
+        response["Body"].read().decode("utf-8")
+    )
+
+    print("\nReceived automation request:")
+    print(json.dumps(request_data, indent=4))
+
+    # Validate request
+    if not isinstance(request_data, dict):
+        raise ValueError("Request must be a JSON object")
+
+    operation = request_data.get("operation")
+    database = request_data.get("database")
+    backup = request_data.get("backup")
+
+    if operation != "configure_database":
+        raise ValueError("Unsupported operation")
+
+    if database != "oracle_free":
+        raise ValueError("Unsupported database")
+
+    if not isinstance(backup, bool):
+        raise ValueError("backup must be true or false")
+
+    print("\nRequest validation: SUCCESS")
+    print("Operation: configure_database")
+    print("Database: oracle_free")
+    print(f"Backup enabled: {backup}")
+
+except Exception as error:
+    print(f"\nRequest validation: FAILED")
+    print(f"Error: {error}")
+    sys.exit(1)
+
+
+
+upload same file again and check ssm and cloudwatch logs. 
+
+--------------------------------------------------
+ec2 automation install ansible.
+
+sudo apt update
+sudo apt install -y ansible
+sudo dpkg --configure -a
+python3 -m pip show boto3
+
+sudo apt update
+sudo apt install -y python3-pip python3-boto3
+
+python3 -m pip --version
+python3 -c "import boto3; print(boto3.__version__)"
+-------------------------------------------------------------------------------------
+
+----------------------------------------------------------------------------------------------------------
+after moving the keypair to ec2 auto and db , connect check. 
+
+ansible all -i "172.21.4.139," -u ubuntu --private-key ~/.ssh/rg.pem -m ping
+
+------------------------------------------------------------------------------------------------------------
+
+Step 1 — Create the Ansible project directory
+On Automation EC2:
+mkdir -p /opt/database-automation/ansible
+
+
+Step 2 — Create the playbook
+Run:
+cat > /opt/database-automation/ansible/install-docker.yml <<'YAML'
+---
+- name: Install Docker on Oracle Database EC2
+  hosts: database
+  become: true
+
+  tasks:
+    - name: Update apt package cache
+      apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Install Docker
+      apt:
+        name: docker.io
+        state: present
+
+    - name: Install Docker Compose plugin
+      apt:
+        name: docker-compose-v2
+        state: present
+
+    - name: Enable and start Docker
+      service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Add ubuntu user to Docker group
+      user:
+        name: ubuntu
+        groups: docker
+        append: true
+YAML
+
+
+Step 3 — Create inventory
+cat > /opt/database-automation/ansible/inventory.ini <<'EOF'
+[database]
+172.21.4.139 ansible_user=ubuntu ansible_ssh_private_key_file=/home/ubuntu/.ssh/rg.pem
+EOF
+
+
+Step 4 — Execute playbook
+ansible-playbook -i /opt/database-automation/ansible/inventory.ini /opt/database-automation/ansible/install-docker.yml
+
+
+Step 5 — Verify Docker
+ssh -i ~/.ssh/rg.pem ubuntu@172.21.4.139 'sudo docker --version'
+
+
+Expected: Docker version information.
+
+Note: The playbook uses Ubuntu's docker.io package. 
+----------------------------------------------------------------------------------------
+6. Increase swap space on DB ec2 server before Install of oracle free on docker.
+
+We'll create:
+/opt/oracle/
+├── oradata/       # Oracle database files
+└── backups/       # Temporary RMAN backup files
+
+
+Check memory and CPU architecture.
+
+Run:
+
+ssh -i ~/.ssh/rg.pem ubuntu@172.21.4.139 'free -h'
+ssh -i ~/.ssh/rg.pem ubuntu@172.21.4.139 'uname -m'
+
+-----------------------------------------------------
+Run the below on db if memory is less.
+sudo fallocate -l 2G /swapfile
+sudo chmod 600 /swapfile
+sudo mkswap /swapfile
+sudo swapon /swapfile
+free -h
+Swap:          2.0Gi          0B       2.0Gi
+ubuntu@ip-172-21-4-139:~$ echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+/swapfile none swap sw 0 0
+
+---------------------------------------------------------------------
+7. Create Oracle storage directories on the Database EC2.
+
+Run:
+sudo mkdir -p /opt/oracle/oradata
+sudo mkdir -p /opt/oracle/backups
+sudo chown -R ubuntu:ubuntu /opt/oracle
+
+Verify:
+ls -ld /opt/oracle /opt/oracle/oradata /opt/oracle/backups
+df -h /
+
+INFO:
+- /opt/oracle/oradata — persistent Oracle database files.
+- /opt/oracle/backups — RMAN backup files before uploading them to S3.
+------------------------------------------------------------------------------
+8. Oracle software installation on docker .
+
+Note: This is for learning purpose on AWS as OL8 version was not available. This is one feasible method therefore installing on docker. 
+
+sudo docker --version
+sudo docker info --format '{{.Architecture}}'
+
+sudo docker pull container-registry.oracle.com/database/free:latest
+
+---------------------------------------------------------------
+9. Mount the container on oradata.
+
+Step 1: Set directory permissions
+On Database EC2, run:
+sudo chown -R 54321:54321 /opt/oracle/oradata
+
+
+Step 2: Start the Oracle container
+Use a temporary lab password. Replace YourStrongPassword123 with your own strong password.
+sudo docker run -d \
+  --name oracle-free \
+  --restart unless-stopped \
+  -p 1521:1521 \
+  -e ORACLE_PWD='YourStrongPassword123' \
+  -e AUTO_MEM_CALCULATION=true \
+  -v /opt/oracle/oradata:/opt/oracle/oradata \
+  container-registry.oracle.com/database/free:latest
+
+
+Step 3: Check container status
+sudo docker ps -a
+
+
+Then:
+sudo docker logs --tail 80 oracle-free
+
+sudo docker inspect oracle-free --format '{{json .State.Health}}'
+
+free -h
+
+sudo docker exec -it oracle-free sqlplus / as sysdba
+
+Step 4. Verify health and connectivity.
+
+ubuntu@ip-172-21-4-139:~$ sudo docker exec -it oracle-free sqlplus / as sysdba
+
+SQL*Plus: Release 23.26.4.0.0 - Production on Thu Dec 17 13:25:48 2026
+Version 23.26.4.0.0
+
+Copyright (c) 1982, 2026, Oracle.  All rights reserved.
+
+
+Connected to:
+Oracle AI Database 26ai Free Release 23.26.4.0.0 - Develop, Learn, and Run for Free
+Version 23.26.4.0.0
+
+SQL> SELECT name, open_mode FROM v$database;
+
+NAME      OPEN_MODE
+--------- --------------------
+FREE      READ WRITE
+
+SQL> SELECT instance_name, status FROM v$instance;
+
+INSTANCE_NAME    STATUS
+---------------- ------------
+FREE             OPEN
+
+SQL> EXIT;
+Disconnected from Oracle AI Database 26ai Free Release 23.26.4.0.0 - Develop, Learn, and Run for Free
+Version 23.26.4.0.0
+
+------------------------------------------------------------------------------------------
+Resume with Evendriven testing.
+----------------------------------------------------------------------------------
+change the python controller to :
+sudo cp /opt/database-automation/controller.py \
+  /opt/database-automation/controller.py.bak
+
+sudo tee /opt/database-automation/controller.py > /dev/null <<'EOF'
+import argparse
+import json
+import boto3
+import sys
+import subprocess
+import shutil
+from pathlib import Path
+from datetime import datetime, timezone
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--bucket", required=True)
+parser.add_argument("--key", required=True)
+args = parser.parse_args()
+
+ANSIBLE_DIR = Path("/opt/database-automation/ansible")
+PLAYBOOK = "rman_backup.yml"
+INVENTORY = "inventory.ini"
+
+print("===================================")
+print("Database Automation Controller")
+print("===================================")
+
+print(f"Execution time: {datetime.now(timezone.utc).isoformat()}")
+print(f"S3 bucket: {args.bucket}")
+print(f"S3 object key: {args.key}")
+
+try:
+    s3 = boto3.client("s3")
+
+    response = s3.get_object(
+        Bucket=args.bucket,
+        Key=args.key
+    )
+
+    request_data = json.loads(
+        response["Body"].read().decode("utf-8")
+    )
+
+    print("\nReceived automation request:")
+    print(json.dumps(request_data, indent=4))
+
+    if not isinstance(request_data, dict):
+        raise ValueError("Request must be a JSON object")
+
+    operation = request_data.get("operation")
+    database = request_data.get("database")
+
+    if database != "oracle_free":
+        raise ValueError("Unsupported database")
+
+    # Test-only operation: no Ansible or database execution
+    if operation == "validate_only":
+
+        print("\nRequest validation: SUCCESS")
+        print("Operation: validate_only")
+        print("Database: oracle_free")
+        print("Controller test completed.")
+        print("No Ansible or RMAN execution performed.")
+
+    elif operation == "configure_database":
+
+        backup = request_data.get("backup")
+
+        if not isinstance(backup, bool):
+            raise ValueError("backup must be true or false")
+
+        print("\nRequest validation: SUCCESS")
+        print("Operation: configure_database")
+        print("Database: oracle_free")
+        print(f"Backup enabled: {backup}")
+        print("Configuration operation is validated.")
+
+    elif operation == "rman_backup":
+
+        backup_type = request_data.get("backup_type")
+        destination = request_data.get("destination")
+
+        if backup_type != "full":
+            raise ValueError("Only full backup is supported")
+
+        if destination != "s3":
+            raise ValueError("Only S3 destination is supported")
+
+        if not ANSIBLE_DIR.is_dir():
+            raise FileNotFoundError(
+                f"Ansible directory not found: {ANSIBLE_DIR}"
+            )
+
+        if not (ANSIBLE_DIR / PLAYBOOK).is_file():
+            raise FileNotFoundError(
+                f"Playbook not found: {ANSIBLE_DIR / PLAYBOOK}"
+            )
+
+        if not (ANSIBLE_DIR / INVENTORY).is_file():
+            raise FileNotFoundError(
+                f"Inventory not found: {ANSIBLE_DIR / INVENTORY}"
+            )
+
+        ansible = shutil.which("ansible-playbook")
+
+        if not ansible:
+            raise FileNotFoundError(
+                "ansible-playbook command not found in PATH"
+            )
+
+        print("\nRequest validation: SUCCESS")
+        print("Operation: rman_backup")
+        print("Database: oracle_free")
+        print(f"Backup type: {backup_type}")
+        print(f"Destination: {destination}")
+
+        print("\nStarting Ansible RMAN backup playbook...")
+
+        result = subprocess.run(
+            [ansible, "-i", INVENTORY, PLAYBOOK],
+            cwd=str(ANSIBLE_DIR),
+            check=False
+        )
+
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"Ansible playbook failed with exit code "
+                f"{result.returncode}"
+            )
+
+        print("\nRMAN backup automation: SUCCESS")
+        print("Backup playbook completed successfully.")
+
+    else:
+        raise ValueError(f"Unsupported operation: {operation}")
+
+except Exception as error:
+    print("\nAutomation execution: FAILED")
+    print(f"Error: {error}")
+    sys.exit(1)
+EOF
+

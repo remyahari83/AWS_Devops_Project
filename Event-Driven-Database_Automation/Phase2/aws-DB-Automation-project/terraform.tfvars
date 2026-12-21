@@ -1,0 +1,4 @@
+MYIP           = "223.181.119.131/32"
+AMI_ID         = "ami-0a084a1652a5603a3"
+UBUNTU_AMI_ID  = "ami-0a084a1652a5603a3"
+ORACLE_AMI_ID  = "ami-0a084a1652a5603a3"

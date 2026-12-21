@@ -1,0 +1,327 @@
+
+
+Step 1: Prepare the backup directory
+On Database EC2 (172.21.4.139), 
+run:
+sudo mkdir -p /opt/oracle/oradata/backups
+sudo chown 54321:54321 /opt/oracle/oradata/backups
+
+
+We are using /opt/oracle/oradata/backups because /opt/oracle/oradata is already mounted as a persistent Docker volume.
+
+
+Step 2: Create the RMAN backup script
+Create /opt/oracle/rman_backup.sh:
+sudo tee /opt/oracle/rman_backup.sh <<'EOF'
+#!/bin/bash
+
+set -euo pipefail
+
+CONTAINER="oracle-free"
+BACKUP_DIR="/opt/oracle/oradata/backups"
+TIMESTAMP=$(date -u +%Y%m%d_%H%M%S)
+LOG_FILE="${BACKUP_DIR}/rman_${TIMESTAMP}.log"
+
+echo "Starting RMAN backup: ${TIMESTAMP}"
+
+docker exec -i "$CONTAINER" rman target / log="$LOG_FILE" <<RMAN
+
+CONFIGURE CONTROLFILE AUTOBACKUP ON;
+CONFIGURE CONTROLFILE AUTOBACKUP FORMAT FOR DEVICE TYPE DISK TO '${BACKUP_DIR}/%F';
+
+BACKUP DATABASE
+FORMAT '${BACKUP_DIR}/%d_%T_%U.bkp';
+
+BACKUP ARCHIVELOG ALL
+FORMAT '${BACKUP_DIR}/%d_%T_%U.bkp';
+
+EXIT;
+RMAN
+
+echo "RMAN backup execution finished."
+echo "Backup directory: ${BACKUP_DIR}"
+echo "Log file: ${LOG_FILE}"
+EOF
+
+
+Make it executable:
+sudo chmod +x /opt/oracle/rman_backup.sh
+
+
+Step 3: Execute a test backup.
+Execute it manually once and check:
+sudo /opt/oracle/rman_backup.sh
+
+This will:
+- Back up the complete database.
+- Back up archived redo logs.
+- Enable control file autobackup.
+- Generate timestamped backup pieces and an RMAN log.
+
+Step 4: Verify backup files
+sudo ls -lh /opt/oracle/oradata/backups/
+
+Expected outcome
+We should see .bkp files and an RMAN log.
+Once successfully tested, execute backup from ec2 automation server.
+
+sudo mkdir -p /opt/database-automation/ansible
+sudo chown -R ubuntu:ubuntu /opt/database-automation
+cd /opt/database-automation/ansible
+
+EOF
+ubuntu@ip-172-21-4-20:/opt/database-automation/ansible$ ansible -i inventory.ini oracle_db -m ping
+Expected output:
+oracle-db | SUCCESS => {
+    "ansible_facts": {
+        "discovered_interpreter_python": "/usr/bin/python3"
+    },
+    "changed": false,
+    "ping": "pong"
+}
+
+Step 5 – Download AWS CLI v2
+sudo apt install -y curl unzip
+
+curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "/tmp/awscliv2.zip"
+
+Extract and install
+cd /tmp
+unzip -o awscliv2.zip
+sudo ./aws/install
+
+Verify
+aws --version
+
+Step 6. Create backup policy for ec2 Automation server. Add to the s3 policy of instance profile of this EC2. 
+
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::db-automation-backups-c6067c15",
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": ["backup", "backup/*"]
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:AbortMultipartUpload",
+        "s3:ListMultipartUploadParts"
+      ],
+      "Resource": "arn:aws:s3:::db-automation-backups-c6067c15/backup/*"
+    }
+  ]
+}
+
+Step 7. Create a directory in Backup s3 bucket called backup or backups.
+Create this in ec2:cd /opt/database-automation/ansible rman_backup.yml
+cd /opt/database-automation/ansible
+
+sudo tee rman_backup.yml > /dev/null <<'EOF'
+---
+- name: Upload existing Oracle RMAN backups to S3
+  hosts: oracle_db
+  become: true
+  gather_facts: false
+
+  vars:
+    backup_dir: /opt/oracle/oradata/backups
+    staging_dir: /opt/database-automation/staging
+    s3_bucket: db-automation-backups-c6067c15
+    s3_prefix: backups
+
+  tasks:
+    - name: Find existing RMAN backup pieces and controlfile backups
+      ansible.builtin.find:
+        paths: "{{ backup_dir }}"
+        patterns:
+          - "*.bkp"
+          - "c-*"
+        file_type: file
+      register: backup_files
+
+    - name: Ensure backup files exist
+      ansible.builtin.assert:
+        that:
+          - backup_files.files | length > 0
+        fail_msg: "No RMAN backup files found."
+
+    - name: Create staging directory on Automation EC2
+      ansible.builtin.file:
+        path: "{{ staging_dir }}"
+        state: directory
+        owner: ubuntu
+        group: ubuntu
+        mode: '0755'
+      delegate_to: localhost
+      become: false
+
+    - name: Fetch existing backup files from Database EC2
+      ansible.builtin.fetch:
+        src: "{{ item.path }}"
+        dest: "{{ staging_dir }}/"
+        flat: true
+      loop: "{{ backup_files.files }}"
+      become: true
+
+    - name: Upload existing backup files to S3
+      amazon.aws.s3_object:
+        bucket: "{{ s3_bucket }}"
+        object: "{{ s3_prefix }}/{{ item.path | basename }}"
+        src: "{{ staging_dir }}/{{ item.path | basename }}"
+        mode: put
+      loop: "{{ backup_files.files }}"
+      delegate_to: localhost
+      become: false
+
+    - name: Display upload summary
+      ansible.builtin.debug:
+        msg: "Uploaded {{ backup_files.files | length }} files to s3://{{ s3_bucket }}/{{ s3_prefix }}/"
+EOF
+
+-----------------------------------------------
+Step 8. Modify python controller script with below again.
+
+sudo tee /opt/database-automation/controller.py <<'PY'
+import argparse
+import json
+import boto3
+import sys
+import subprocess
+import shutil
+from pathlib import Path
+from datetime import datetime, timezone
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--bucket", required=True)
+parser.add_argument("--key", required=True)
+args = parser.parse_args()
+
+ANSIBLE_DIR = Path("/opt/database-automation/ansible")
+PLAYBOOK = "rman_backup.yml"
+INVENTORY = "inventory.ini"
+
+print("===================================")
+print("Database Automation Controller")
+print("===================================")
+
+print(f"Execution time: {datetime.now(timezone.utc).isoformat()}")
+print(f"S3 bucket: {args.bucket}")
+print(f"S3 object key: {args.key}")
+
+try:
+    # Download JSON request from S3
+    s3 = boto3.client("s3")
+
+    response = s3.get_object(
+        Bucket=args.bucket,
+        Key=args.key
+    )
+
+    request_data = json.loads(
+        response["Body"].read().decode("utf-8")
+    )
+
+    print("\nReceived automation request:")
+    print(json.dumps(request_data, indent=4))
+
+    # Validate request structure
+    if not isinstance(request_data, dict):
+        raise ValueError("Request must be a JSON object")
+
+    operation = request_data.get("operation")
+    database = request_data.get("database")
+
+    if database != "oracle_free":
+        raise ValueError("Unsupported database")
+
+    # Existing configure_database operation
+    if operation == "configure_database":
+
+        backup = request_data.get("backup")
+
+        if not isinstance(backup, bool):
+            raise ValueError("backup must be true or false")
+
+        print("\nRequest validation: SUCCESS")
+        print("Operation: configure_database")
+        print("Database: oracle_free")
+        print(f"Backup enabled: {backup}")
+        print("Configuration operation is validated.")
+
+    # New RMAN backup operation
+    elif operation == "rman_backup":
+
+        backup_type = request_data.get("backup_type")
+        destination = request_data.get("destination")
+
+        if backup_type != "full":
+            raise ValueError("Only full backup is supported")
+
+        if destination != "s3":
+            raise ValueError("Only S3 destination is supported")
+
+        if not ANSIBLE_DIR.is_dir():
+            raise FileNotFoundError(
+                f"Ansible directory not found: {ANSIBLE_DIR}"
+            )
+
+        if not (ANSIBLE_DIR / PLAYBOOK).is_file():
+            raise FileNotFoundError(
+                f"Playbook not found: {ANSIBLE_DIR / PLAYBOOK}"
+            )
+
+        if not (ANSIBLE_DIR / INVENTORY).is_file():
+            raise FileNotFoundError(
+                f"Inventory not found: {ANSIBLE_DIR / INVENTORY}"
+            )
+
+        ansible = shutil.which("ansible-playbook")
+
+        if not ansible:
+            raise FileNotFoundError(
+                "ansible-playbook command not found in PATH"
+            )
+
+        print("\nRequest validation: SUCCESS")
+        print("Operation: rman_backup")
+        print("Database: oracle_free")
+        print(f"Backup type: {backup_type}")
+        print(f"Destination: {destination}")
+
+        print("\nStarting Ansible RMAN backup playbook...")
+
+        result = subprocess.run(
+            [
+                ansible,
+                "-i", INVENTORY,
+                PLAYBOOK
+            ],
+            cwd=str(ANSIBLE_DIR),
+            check=False
+        )
+
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"Ansible playbook failed with exit code "
+                f"{result.returncode}"
+            )
+
+        print("\nRMAN backup automation: SUCCESS")
+        print("Backup playbook completed successfully.")
+
+    else:
+        raise ValueError(f"Unsupported operation: {operation}")
+
+except Exception as error:
+    print("\nAutomation execution: FAILED")
+    print(f"Error: {error}")
+    sys.exit(1)
+PY
